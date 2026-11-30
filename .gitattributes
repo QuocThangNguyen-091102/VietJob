@@ -1,0 +1,6 @@
+# Shell scripts chạy trong container Linux: bắt buộc LF, nếu không sẽ lỗi "bad interpreter" trên Windows
+*.sh text eol=lf
+*.conf text eol=lf
+*.properties text eol=lf
+*.xml text eol=lf
+Dockerfile text eol=lf

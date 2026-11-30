@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "vietjob/vietnamworks.schema.json",
+  "title": "VietnamWorks job posting (raw)",
+  "description": "Hợp đồng dữ liệu tối thiểu cho bản ghi thô từ API VietnamWorks. Chỉ ràng buộc những trường mà tầng Silver sử dụng; các trường khác (API trả ~117 trường) được phép tồn tại và giữ nguyên ở Bronze.",
+  "type": "object",
+  "required": [
+    "jobId", "jobTitle", "jobUrl", "companyName", "companyId",
+    "approvedOn", "createdOn", "expiredOn", "lastUpdatedOn",
+    "salaryMin", "salaryMax", "salaryCurrency", "isSalaryVisible", "salaryPeriodId",
+    "skills", "workingLocations", "jobLevel", "jobFunction", "yearsOfExperience"
+  ],
+  "properties": {
+    "jobId": { "type": "integer", "minimum": 1 },
+    "jobTitle": { "type": "string", "minLength": 1 },
+    "jobUrl": { "type": "string", "pattern": "^https?://" },
+    "companyName": { "type": "string", "description": "Có thể rỗng với tin tuyển dụng ẩn danh" },
+    "companyId": { "type": "integer" },
+    "companySize": { "type": ["string", "null"] },
+    "approvedOn": { "$ref": "#/$defs/isoDateTime" },
+    "createdOn": { "$ref": "#/$defs/isoDateTime" },
+    "expiredOn": { "$ref": "#/$defs/isoDateTime" },
+    "lastUpdatedOn": { "$ref": "#/$defs/isoDateTime" },
+    "salaryMin": { "type": "number", "minimum": 0 },
+    "salaryMax": { "type": "number", "minimum": 0 },
+    "salaryCurrency": {
+      "enum": ["VND", "USD"],
+      "description": "Gặp đơn vị tiền mới -> quarantine để bổ sung logic quy đổi, thay vì quy đổi sai âm thầm"
+    },
+    "isSalaryVisible": { "type": "boolean" },
+    "salaryPeriodId": { "type": "integer", "description": "0/1: theo tháng, 2: theo năm" },
+    "skills": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "required": ["skillName"],
+        "properties": { "skillName": { "type": "string" } }
+      }
+    },
+    "workingLocations": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "required": ["cityNameVI"],
+        "properties": { "cityNameVI": { "type": "string" } }
+      }
+    },
+    "jobLevel": { "type": "string" },
+    "jobFunction": {
+      "type": "object",
+      "required": ["parentId", "children"],
+      "properties": {
+        "parentId": { "type": "integer" },
+        "children": {
+          "type": "array",
+          "items": { "type": "object", "properties": { "name": { "type": "string" } } }
+        }
+      }
+    },
+    "yearsOfExperience": { "type": "integer", "minimum": -1, "description": "-1: không yêu cầu" },
+    "jobDescription": { "type": ["string", "null"] },
+    "jobRequirement": { "type": ["string", "null"] }
+  },
+  "$defs": {
+    "isoDateTime": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}"
+    }
+  }
+}

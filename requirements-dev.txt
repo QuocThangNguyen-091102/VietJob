@@ -1,0 +1,6 @@
+# Môi trường dev trên máy host (chạy crawler thủ công, chạy test).
+# Trong Airflow, các thư viện này đã có sẵn trong image.
+requests>=2.31
+boto3>=1.34
+jsonschema>=4.21
+pytest>=8.0

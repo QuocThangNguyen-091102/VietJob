@@ -59,7 +59,7 @@ docker compose --profile compute --profile orchestration --profile serving up -d
 2. Tạo dashboard: `docker compose exec superset python /app/vietjob/bootstrap_dashboard.py`
 3. Mở dashboard tại http://localhost:8088/superset/dashboard/vietjob-market/
 
-Chi tiết: [docs/setup.md](docs/setup.md). Mô hình dữ liệu và quy tắc chuẩn hóa: [docs/data-model.md](docs/data-model.md).
+Chi tiết: [docs/setup.md](docs/setup.md). Sơ đồ kiến trúc dữ liệu, ERD star schema và quy tắc chuẩn hóa: [docs/data-model.md](docs/data-model.md).
 
 ## Cấu trúc thư mục
 

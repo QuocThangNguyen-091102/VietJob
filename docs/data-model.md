@@ -1,17 +1,65 @@
 # Mô hình dữ liệu
 
-## Luồng dữ liệu
+## Kiến trúc dữ liệu
 
+Toàn bộ luồng do Airflow điều phối (DAG `vietjob_daily`, 07:00 hằng ngày). Sơ đồ thể hiện dữ liệu nằm ở đâu ở từng tầng.
+
+```mermaid
+flowchart LR
+    src["VietnamWorks API<br/>(các nguồn khác ở giai đoạn 5)"]
+    crawl["Crawler Python<br/>kiểm tra JSON Schema"]
+
+    subgraph MINIO["MinIO — object storage"]
+        landing[("landing/<br/>JSONL theo ngày")]
+        quarantine[("quarantine/<br/>bản ghi lỗi + lý do")]
+        subgraph LH["lakehouse/ — bảng Apache Iceberg (Parquet + metadata)"]
+            bronze[("Bronze<br/>job_postings_raw")]
+            silver[("Silver<br/>job_postings")]
+            gold[("Gold<br/>star schema + marts")]
+        end
+    end
+
+    hms["Hive Metastore<br/>danh mục bảng, lưu trong<br/>Postgres DB metastore"]
+    trino["Trino<br/>SQL ad-hoc"]
+
+    subgraph PG["PostgreSQL — DB serving"]
+        blue[("serving_blue")]
+        green[("serving_green")]
+        analytics["analytics.*<br/>view trỏ vào slot active"]
+    end
+
+    superset["Apache Superset<br/>dashboard"]
+
+    src --> crawl
+    crawl -- "hợp lệ" --> landing
+    crawl -- "sai schema" --> quarantine
+    landing -- "Spark: ingest" --> bronze
+    bronze -- "Spark: làm sạch, MERGE" --> silver
+    silver -- "Spark: star schema, marts" --> gold
+    hms -. "metadata" .- LH
+    gold -. "đọc" .-> trino
+    gold -- "Spark: publish Blue/Green" --> blue & green
+    blue & green --> analytics --> superset
+
+    classDef bad fill:#fde2e2,stroke:#c53030,color:#1a202c
+    classDef bronzeL fill:#f3e0cc,stroke:#9c5b1f,color:#1a202c
+    classDef silverL fill:#e7eaee,stroke:#6b7280,color:#1a202c
+    classDef goldL fill:#fbefc4,stroke:#b7791f,color:#1a202c
+    classDef serve fill:#dbeafe,stroke:#2b6cb0,color:#1a202c
+    class quarantine bad
+    class bronze bronzeL
+    class silver silverL
+    class gold goldL
+    class blue,green,analytics serve
 ```
-API nguồn ──crawl──► validate (JSON Schema)
-                       ├── hợp lệ ──► s3://landing/{source}/dt={date}/part-0000.jsonl  (+ _manifest.json)
-                       └── lỗi    ──► s3://quarantine/{source}/dt={date}/part-0000.jsonl  ({errors, record})
-landing ──► bronze.job_postings_raw ──► silver.job_postings ──► gold.* (star schema + marts)
-                                                                    │
-                                     Postgres serving_blue / serving_green ◄─ publish (Blue/Green)
-                                                    │
-                                     analytics.* (view) ──► Superset
-```
+
+| Nơi lưu | Chứa gì |
+|---|---|
+| MinIO `landing/`, `quarantine/` | file JSON thô theo ngày crawl |
+| MinIO `lakehouse/` | dữ liệu các bảng Bronze/Silver/Gold (Parquet) và metadata Iceberg (snapshot, schema) |
+| Postgres `metastore` | danh mục bảng của Hive Metastore: tên bảng → file metadata Iceberg hiện tại |
+| Postgres `serving` | bản sao Gold cho dashboard (Blue/Green) |
+| Postgres `airflow`, `superset` | metadata của Airflow và Superset |
 
 | Tầng | Cách ghi | Idempotent nhờ |
 |---|---|---|
@@ -58,13 +106,96 @@ Bảng tham chiếu nằm ở `spark_jobs/common/reference.py`.
 
 ## Gold: star schema
 
+### ERD
+
+```mermaid
+erDiagram
+    dim_company  |o--o{ fact_job_posting    : "company_key"
+    dim_date     ||--o{ fact_job_posting    : "posted_date_key"
+    dim_date     |o--o{ fact_job_posting    : "expires_date_key"
+    dim_date     ||--o{ fact_job_posting    : "first_seen_date_key"
+    dim_date     ||--o{ fact_job_posting    : "last_seen_date_key"
+    fact_job_posting ||--o{ bridge_job_skill    : "job_key"
+    dim_skill        ||--|{ bridge_job_skill    : "skill_key"
+    fact_job_posting ||--o{ bridge_job_location : "job_key"
+    dim_location     ||--|{ bridge_job_location : "location_key"
+
+    fact_job_posting {
+        string  job_key              PK "md5 của source và source_job_id"
+        string  source                  "nguồn crawl"
+        string  source_job_id           "mã tin phía nguồn (degenerate dimension)"
+        string  title
+        string  company_key          FK "NULL nếu tin ẩn danh"
+        string  job_function            "nhóm nghề chính"
+        string  job_level               "Intern, Fresher, Experienced, Manager, Director"
+        int     years_experience        "NULL = không yêu cầu"
+        int     posted_date_key      FK "ngày đăng"
+        int     expires_date_key     FK "ngày hết hạn"
+        int     first_seen_date_key  FK "lần đầu thấy khi crawl"
+        int     last_seen_date_key   FK "lần gần nhất thấy khi crawl"
+        boolean is_salary_visible
+        double  salary_min_vnd          "VND/tháng"
+        double  salary_max_vnd          "VND/tháng"
+        double  salary_mid_vnd          "trung bình min và max, hoặc giá trị có sẵn"
+        int     skill_count
+        boolean is_active               "thấy trong lần crawl gần nhất và chưa hết hạn"
+        int     days_observed           "số ngày từ first_seen đến last_seen"
+        string  job_url
+    }
+
+    dim_company {
+        string company_key    PK "md5 của tên công ty chuẩn hóa"
+        string company_name
+        string company_size
+        string[] sources         "danh sách nguồn có tin của công ty"
+        bigint total_postings
+    }
+
+    dim_date {
+        int     date_key     PK "yyyyMMdd"
+        date    date
+        int     year
+        int     quarter
+        int     month
+        int     week_of_year
+        int     day
+        string  day_name
+        boolean is_weekend
+    }
+
+    dim_skill {
+        string skill_key      PK "md5 của tên kỹ năng viết thường"
+        string skill_name        "cách viết phổ biến nhất"
+        bigint total_postings
+    }
+
+    dim_location {
+        string location_key PK "md5 của tên tỉnh/thành"
+        string city
+    }
+
+    bridge_job_skill {
+        string job_key   PK, FK
+        string skill_key PK, FK
+    }
+
+    bridge_job_location {
+        string job_key      PK, FK
+        string location_key PK, FK
+    }
 ```
-                 dim_date
-                    │ (posted / expires / first_seen / last_seen)
-dim_company ── fact_job_posting ── bridge_job_skill ── dim_skill
-                    │
-              bridge_job_location ── dim_location
-```
+
+Cách đọc ký hiệu quan hệ: `||` đúng một, `|o` không hoặc một, `o{` không hoặc nhiều, `|{` một hoặc nhiều.
+
+**Các quyết định mô hình hóa:**
+- **Bridge table cho quan hệ nhiều–nhiều.** Một tin cần nhiều kỹ năng và có thể tuyển ở nhiều tỉnh/thành. Tách ra `bridge_job_skill` / `bridge_job_location` để mỗi dòng fact vẫn đúng một tin (giữ nguyên grain), tránh đếm trùng khi tính tổng.
+- **Role-playing dimension.** `dim_date` được nối 4 lần với fact theo 4 vai trò: ngày đăng, ngày hết hạn, ngày đầu tiên thấy, ngày gần nhất thấy. Chỉ cần một bảng ngày cho cả 4.
+- **Thuộc tính ít giá trị đặt thẳng trong fact.** `source`, `job_level`, `job_function` chỉ có vài giá trị, nên giữ ngay trong fact thay vì tạo thêm dim, giúp truy vấn đơn giản hơn. `source_job_id` là degenerate dimension: mã định danh không có thuộc tính đi kèm.
+- **Khóa là quan hệ logic, không có ràng buộc vật lý.** Iceberg không hỗ trợ foreign key, và các bảng ghi sang Postgres cũng không đặt FK. Tính toàn vẹn do pipeline đảm bảo: các khóa được sinh bằng cùng một hàm `md5`, và toàn bộ Gold được dựng lại đồng bộ trong một lần chạy. Đây là cách làm phổ biến trong data warehouse/lakehouse, vì kiểm tra FK khi ghi dữ liệu lớn rất tốn kém.
+- **Khóa sinh từ giá trị nghiệp vụ** (md5 của tên chuẩn hóa) thay vì số tự tăng. Rebuild bao nhiêu lần, cùng một công ty hay kỹ năng vẫn nhận cùng một khóa. Cùng một công ty xuất hiện trên nhiều nguồn cũng tự gộp thành một dòng.
+- Bản sao trong Postgres (`serving_blue` / `serving_green`) có **đúng cấu trúc này**, trừ cột mảng `sources` được ghi thành chuỗi phân tách bằng dấu phẩy.
+
+### Các bảng
 
 | Bảng | Hạt (grain) | Ghi chú |
 |---|---|---|
